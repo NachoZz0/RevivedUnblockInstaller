@@ -1,4 +1,4 @@
-# 本fork完全由ai构建,与[https://github.com/NachoZz0/RevivedUnblockInstaller](https://github.com/NachoZz0/RevivedUnblockInstaller)配套使用
+# 本fork完全由ai构建,与[https://github.com/NachoZz0/UnblockNeteaseMusic](https://github.com/NachoZz0/UnblockNeteaseMusic)配套使用
 
 # RevivedUnblockInstaller
 
