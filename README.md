@@ -1,3 +1,5 @@
+# 本fork完全由ai构建,与[https://github.com/NachoZz0/RevivedUnblockInstaller](https://github.com/NachoZz0/RevivedUnblockInstaller)配套使用
+
 # RevivedUnblockInstaller
 
 BetterNCM 插件：一键安装并管理网易云音乐 UnblockNeteaseMusic 解灰服务。
