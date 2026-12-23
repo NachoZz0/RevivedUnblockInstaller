@@ -26,6 +26,32 @@ interface UNMEnvironmentVariables {
     NETEASE_COOKIE?: string;
 }
 
+export interface SourceSetting {
+    name: string;
+    code: string;
+    enable: boolean;
+    note?: string;
+}
+
+export interface OtherSettingItem {
+    name: string;
+    code: string;
+    enable: boolean;
+}
+
+export interface UNMVersion {
+    tag: string;
+    installed?: boolean;
+    filename: string;
+    onlineFileName?: string;
+    releaseDate?: string;
+    download_url?: string;
+    custom?: boolean;
+}
+
+export const QIJIEYA_SOURCE = "qijieya";
+export const QIJIEYA_BUILD_FILENAME = "UnblockNeteaseMusic-qijieya.exe";
+
 const generateEnvironmentVariablesCommandLine = (env: UNMEnvironmentVariables) => {
     let command = '';
     for (const [key, value] of Object.entries(env)) {
@@ -69,6 +95,56 @@ function generateCommandLine(args: UNMArguments): string {
     return cmd;
 }
 
+export const versionSupportsSource = (version: UNMVersion | null | undefined, source: string) => {
+    if (source !== QIJIEYA_SOURCE) return true;
+    if (!version) return false;
+    return Boolean(
+        version.custom ||
+        version.tag?.toLowerCase().includes(QIJIEYA_SOURCE) ||
+        version.filename?.toLowerCase().includes(QIJIEYA_SOURCE)
+    );
+}
+
+export const normalizeSourceOrder = (saved?: SourceSetting[]): SourceSetting[] => {
+    const current = Array.isArray(saved) ? saved : [];
+    const normalized: SourceSetting[] = [];
+
+    current.forEach((item) => {
+        const preset = SourcesPreset.find((source) => source.code === item.code);
+        if (preset && !normalized.some((source) => source.code === preset.code)) {
+            normalized.push({ ...preset, enable: Boolean(item.enable) });
+        }
+    });
+
+    SourcesPreset.forEach((preset) => {
+        if (!normalized.some((source) => source.code === preset.code)) {
+            normalized.push({ ...preset });
+        }
+    });
+
+    return normalized;
+}
+
+export const normalizeOtherSettings = (saved?: OtherSettingItem[]): OtherSettingItem[] => {
+    const current = Array.isArray(saved) ? saved : [];
+    const normalized: OtherSettingItem[] = [];
+
+    current.forEach((item) => {
+        const preset = OtherSettings.find((setting) => setting.code === item.code);
+        if (preset && !normalized.some((setting) => setting.code === preset.code)) {
+            normalized.push({ ...preset, enable: Boolean(item.enable) });
+        }
+    });
+
+    OtherSettings.forEach((preset) => {
+        if (!normalized.some((setting) => setting.code === preset.code)) {
+            normalized.push({ ...preset });
+        }
+    });
+
+    return normalized;
+}
+
 export const startUNM = async (binaryPath: string, port: number, env: UNMEnvironmentVariables, visible: boolean = false, args: UNMArguments) => {
     args["port"] = `${port}:${port + 1}`;
     const command = `cmd /c ${generateEnvironmentVariablesCommandLine(env)} && ${await betterncm.app.getDataPath()}${binaryPath} ${generateCommandLine(args)}`;
@@ -83,7 +159,7 @@ export const startUNM = async (binaryPath: string, port: number, env: UNMEnviron
 }
 
 export async function installAndLaunchUnblock(port: number, config: LocalJSONConfig) {
-    const selectedVersion = config.getConfig("selectedVersion", null);
+    const selectedVersion = config.getConfig("selectedVersion", null) as UNMVersion | null;
     if (!selectedVersion) {
         Notiflix.Notify.failure("[Revived UnblockMusic] 未选中 UnblockNeteaseMusic 版本，请先安装");
         throw Error("Failed to start UnblockNeteaseMusic: No version selected");
@@ -91,17 +167,19 @@ export async function installAndLaunchUnblock(port: number, config: LocalJSONCon
     }
     const binaryPath = `./RevivedUnblockInstaller/${selectedVersion.filename}`;
     if (betterncm_native.fs.exists(binaryPath)) {
-        const order = config.getConfig("source-order", SourcesPreset);
-        const other = config.getConfig("other-settings", OtherSettings);
+        const order = normalizeSourceOrder(config.getConfig("source-order", SourcesPreset));
+        const other = normalizeOtherSettings(config.getConfig("other-settings", OtherSettings));
+        config.setConfig("source-order", order);
+        config.setConfig("other-settings", other);
 
         startUNM(binaryPath, port, {
             ENABLE_LOCAL_VIP: other.find(v => v.code === "ENABLE_LOCAL_VIP")?.enable ? 'false' : 'false',
             BLOCK_ADS: other.find(v => v.code === "BLOCK_ADS")?.enable || false,
             DISABLE_UPGRADE_CHECK: other.find(v => v.code === "DISABLE_UPGRADE_CHECK")?.enable || false,
-            SEARCH_ALBUM: other.find(v => v.code === "SEARCH_ALBUM").enable,
-            LOG_LEVEL: other.find(v => v.code === "LOG_LEVEL").enable ? 'debug' : 'info',
+            SEARCH_ALBUM: other.find(v => v.code === "SEARCH_ALBUM")?.enable || false,
+            LOG_LEVEL: other.find(v => v.code === "LOG_LEVEL")?.enable ? 'debug' : 'info',
             ENABLE_FLAC: other.find(v => v.code === "ENABLE_FLAC")?.enable || false,
-            FOLLOW_SOURCE_ORDER: other.find(v => v.code === "FOLLOW_SOURCE_ORDER").enable,
+            FOLLOW_SOURCE_ORDER: other.find(v => v.code === "FOLLOW_SOURCE_ORDER")?.enable || false,
             QQ_COOKIE: config.getConfig("qq-cookie", ""),
             YOUTUBE_KEY: config.getConfig("youtube-key", ""),
             MIGU_COOKIE: config.getConfig("migu-cookie", ""),
@@ -109,7 +187,9 @@ export async function installAndLaunchUnblock(port: number, config: LocalJSONCon
             NETEASE_COOKIE: config.getConfig("netease-cookie", ""),
         }, config.getConfig("visible", false), {
             proxyUrl: config.getConfig("upstream-proxy", ""),
-            matchOrder: order.filter(v => v.enable).map(v => v.code),
+            matchOrder: order
+                .filter(v => v.enable && versionSupportsSource(selectedVersion, v.code))
+                .map(v => v.code),
         });
     } else {
         if (selectedVersion.installed) {
@@ -134,6 +214,11 @@ export async function installAndLaunchUnblock(port: number, config: LocalJSONCon
                             "下载并安装",
                             "忽略",
                             async () => {
+                                if (!selectedVersion.download_url) {
+                                    Notiflix.Notify.failure("[Revived UnblockMusic] 此版本没有下载地址，请导入本地构建");
+                                    reject(Error("Failed to start UnblockNeteaseMusic: No download URL"));
+                                    return;
+                                }
                                 Notiflix.Loading.circle(`正在下载 UnblockCloudMusic ${selectedVersion.tag} (0%)`, { messageMaxLength: 99999 });
                                 const downloadResult = await fetchUrlAsBlob(selectedVersion.download_url, event => {
                                     document.querySelector<HTMLDivElement>('.nx-loading-message').innerText = `正在下载 UnblockCloudMusic ${selectedVersion.tag} (${((event.loaded / event.total) * 100).toFixed(2)}% ${(event.loaded / 1024 / 1024).toFixed(2)}M/${(event.total / 1024 / 1024).toFixed(2)}M)`;
@@ -227,7 +312,7 @@ export async function checkAndExecuteUnblock(config: LocalJSONConfig) {
 export const stopUNMProcesses = async () =>
     await betterncm.app.exec(`taskkill /f /fi """"IMAGENAME eq UnblockNeteaseMusic-*""""`);
 
-export const OtherSettings = [
+export const OtherSettings: OtherSettingItem[] = [
     // {
     //     "name": "激活本地SVip",
     //     "code": "ENABLE_LOCAL_VIP",
@@ -253,11 +338,11 @@ export const OtherSettings = [
         "code": "FOLLOW_SOURCE_ORDER",
         "enable": false
     },
-    // {
-    //     "name": "激活无损音质获取",
-    //     "code": "ENABLE_FLAC",
-    //     "enable": false
-    // },
+    {
+        "name": "优先请求无损音质（由音源决定是否可用）",
+        "code": "ENABLE_FLAC",
+        "enable": false
+    },
     {
         "name": "打开调试模式（仅限开发者）",
         "code": "LOG_LEVEL",
@@ -265,7 +350,13 @@ export const OtherSettings = [
     },
 ];
 
-export const SourcesPreset = [
+export const SourcesPreset: SourceSetting[] = [
+    {
+        "name": "祈杰 Meting-API（本地 qijieya 构建）",
+        "code": "qijieya",
+        "enable": true,
+        "note": "仅在导入支持 qijieya 的本地构建时生效。"
+    },
     {
         "name": "QQ 音乐",
         "code": "qq",
@@ -280,6 +371,11 @@ export const SourcesPreset = [
     {
         "name": "酷我音乐",
         "code": "kuwo",
+        "enable": true
+    },
+    {
+        "name": "波点音乐",
+        "code": "bodian",
         "enable": true
     },
     {
@@ -301,12 +397,6 @@ export const SourcesPreset = [
         "note": "需要 Google 认定的非中国大陆区域 IP 地址。"
     },
     {
-        "name": "yt-download",
-        "code": "ytdownload",
-        "enable": false,
-        "note": "似乎不能使用。"
-    },
-    {
         "name": "YouTube（通过 youtube-dl）",
         "code": "youtubedl",
         "enable": true,
@@ -322,6 +412,12 @@ export const SourcesPreset = [
         "name": "B 站音乐",
         "code": "bilibili",
         "enable": true
+    },
+    {
+        "name": "B 站视频音源",
+        "code": "bilivideo",
+        "enable": false,
+        "note": "在大陆地区外的 IP 地址可能查询不到某些版权视频。"
     },
     {
         "name": "第三方网易云 API",
